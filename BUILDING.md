@@ -36,7 +36,7 @@ python3 android/build.py
 
 Windows构建会使用`.exe`版SDK工具、当前Python解释器和UTF-8源码。已有Android SDK可通过`ANDROID_SDK_ROOT`指定；须包含API 36与Build Tools 36.0.0。项目内`android/.tools/sdk-extracted/`的已校验工具优先使用，Windows和Linux的安卓构建采用同一份Java与共享界面源码。
 
-输出：`dist/Riye-Android-v0.1.7.apk`。安装包面向 Android 8.0 及以上，target API 36，无本机 CPU 库，适用于 Redmi 的 ARM64 设备。只申请 INTERNET 权限；图片和备份使用系统文档选择器。
+输出：`dist/Riye-Android-v0.1.8.apk`。安装包面向 Android 8.0 及以上，target API 36，无本机 CPU 库，适用于 Redmi 的 ARM64 设备。只申请 INTERNET 权限；图片和备份使用系统文档选择器。
 
 ## 自动验证
 
@@ -102,3 +102,7 @@ python3 scripts/package.py --source-only
 先校验清理事件，再删除正文和对应历史标记。待上传清理事件以 retention-pending.json 保存，失败或进程重启后修复不完整上传，遇到有效但不同的远端事件拒绝覆盖。首次清理升级 info.json 至 schema 2 阻止旧客户端读取断开的原始关联。完整备份同步升级 schema 2，并在 manifest.retention 保留索引；未启用清理时仍生成 schema 1 备份。
 
 清理不移除原图、固定计划或 NAS 快照。本机配置、日记、retention.json、retention-pending.json 和 retentions/ 都属于私有数据，不提交到源码或发布附件。
+
+## 记事本（0.1.8）
+
+便签使用 `memo:<uuid>` 实体，标题、正文、置顶状态随不可变版本保存，不参与日期或计划计算；复用本地文件、历史保存点和清理索引。同步时在发布新类型记录前升级目录格式到 schema 3，保留 schema 1/2 的读入支持。含便签的备份 manifest 使用 schema 3；Windows 与 Android 共用 manifest 构造。多次清理事件按整体校验应用，解决分次应用时临时缺少因果父版本的问题。`node tests/memos-ui.cjs` 可验证两端界面、离线录入、置顶、搜索、手动历史、模拟同步、删除及恢复。

@@ -26,7 +26,7 @@ async function loadStore(){
  try{store=new Store('/data',{deviceName:'手机'});}finally{releaseFiles();}
  configureBackups();sync=new Sync(store,notify);
 }
-function snapshot(){return{manifest:{format:'riye-backup',schema:store.retentionEvents.size?2:1,exportedAt:new Date().toISOString(),datasetId:store.profile.datasetId,devices:store.deviceList(),history:store.checkpointList(),retention:[...store.retentionEvents.values()]},revisionIds:[...store.revisions.keys()],assetIds:store.assetIds()};}
+function snapshot(){return{manifest:store.backupManifest(),revisionIds:[...store.revisions.keys()],assetIds:store.assetIds()};}
 function configureBackups(){let backedUpDay=null;
  store.exportBackup=file=>{const missing=store.status().missingPhotos;if(missing)throw Error('还有 '+missing+' 张图片尚未下载，请先同步');disk('backup',{path:file,...snapshot()});return file;};
  store.autoBackup=()=>{const day=new Date().toLocaleDateString();if(!store.revisions.size||backedUpDay===day)return;try{disk('auto-backup',snapshot());backedUpDay=day;}catch(e){store.warnings=['自动备份暂未完成：'+e.message];}};
@@ -53,6 +53,7 @@ async function restore(source){
 window.daybook={
  platform:'android',assetUrl:id=>'https://appassets.androidplatform.net/data-assets/'+id,
  init,day:async day=>store.getDay(day),history:async()=>store.history(),plans:async()=>store.plans(),versions:async id=>store.versions(id),
+ memos:async includeDeleted=>store.memos(includeDeleted),
  save:async data=>{const r=store.save(data);changed();return r;},checkpoint:async data=>{const r=store.checkpoint(data);changed();return r;},addImage:async bytes=>{const r=store.addAsset(bytes);changed();return r;},pickImages:async context=>{const r=await nativeCall('pick-images',context);imageToken=r?.token||null;changed();return r?.images||[];},ackImages:async()=>{if(imageToken)await nativeCall('ack-media',{token:imageToken});imageToken=null;},
  deleteDay:async data=>{const r=store.deleteDay(data);changed();return r;},setDeviceName:async name=>{const r=store.setDeviceName(name);changed();return r;},
  sync:()=>sync.run({...config}),saveConfig:async raw=>{if(sync.running)throw Error('请等待同步结束后再修改连接');const next=normalizeConfig({...raw,password:raw.password===''&&raw.keepPassword!==false?config.password:raw.password,auto:false});await nativeCall('save-config',next);config=next;store.updateRemote({lastError:null});changed();return publicConfig();},

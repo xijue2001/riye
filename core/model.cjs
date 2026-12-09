@@ -37,23 +37,30 @@ function plan(value) {
   } else throw Error('不支持的计划类型');
   return p;
 }
+const isMemo=id=>typeof id==='string'&&/^memo:[a-f0-9-]{36}$/.test(id);
+function isTextEntity(id){if(typeof id!=='string')return false;const note=/^note:(\d{4}-\d{2}-\d{2}):(intent|diary)$/.exec(id);return !!(note&&validDate(note[1]))||isMemo(id);}
+function memo(value){
+  if(!value||typeof value!=='object'||typeof value.pinned!=='boolean')throw Error('便签格式不正确');
+  return {title:str(value.title,200),text:str(value.text),pinned:value.pinned};
+}
 function validateRevision(r) {
   if(!r||r.schema!==1||!/^[a-f0-9-]{36}$/.test(r.id)||!/^[a-f0-9-]{36}$/.test(r.deviceId))throw Error('记录格式不正确');
   const note=/^note:(\d{4}-\d{2}-\d{2}):(intent|diary)$/.exec(r.entityId);
-  if(!(note&&validDate(note[1]))&&!/^plan:[a-f0-9-]{36}$/.test(r.entityId))throw Error('记录类型不正确');
+  if(!isTextEntity(r.entityId)&&!/^plan:[a-f0-9-]{36}$/.test(r.entityId))throw Error('记录类型不正确');
   if(!Array.isArray(r.parents)||r.parents.length>100||r.parents.some(x=>!/^[a-f0-9-]{36}$/.test(x)||x===r.id))throw Error('记录版本不正确');
   if(!Number.isFinite(Date.parse(r.timestamp))||!validDate(r.effectiveDate))throw Error('记录时间不正确');
   const out={schema:1,id:r.id,entityId:r.entityId,deviceId:r.deviceId,parents:[...new Set(r.parents)],timestamp:r.timestamp,effectiveDate:r.effectiveDate,deleted:!!r.deleted,payload:null};
-  if(!out.deleted)out.payload=note?{blocks:blocks(r.payload?.blocks)}:plan(r.payload);
+  if(!out.deleted)out.payload=note?{blocks:blocks(r.payload?.blocks)}:isMemo(r.entityId)?memo(r.payload):plan(r.payload);
   if(Buffer.byteLength(JSON.stringify(out))>4*1024*1024)throw Error('单条记录过大');
   return out;
 }
 function heads(revisions) { const parentIds=new Set(revisions.flatMap(r=>r.parents));return revisions.filter(r=>!parentIds.has(r.id)).sort((a,b)=>a.timestamp.localeCompare(b.timestamp)||a.id.localeCompare(b.id)); }
 function assetsOf(r) { return r.payload?.blocks?.filter(b=>b.kind==='image').map(b=>b.assetId)||[]; }
-function hasNoteContent(r) { return !!r&&!r.deleted&&!!r.payload?.blocks?.some(b=>b.kind==='image'||b.text?.trim()||(b.kind==='check'&&b.checked)); }
+function hasNoteContent(r) { return !!r&&!r.deleted&&(isMemo(r.entityId)?!!(r.payload?.title?.trim()||r.payload?.text?.trim()):!!r.payload?.blocks?.some(b=>b.kind==='image'||b.text?.trim()||(b.kind==='check'&&b.checked))); }
 // Compare user content, excluding generated editor/lesson IDs and empty blocks.
 function contentKey(r){
   if(r.deleted)return '';
+  if(isMemo(r.entityId))return hasNoteContent(r)?JSON.stringify(r.payload):'';
   if(r.entityId.startsWith('note:')){
     if(!hasNoteContent(r))return '';
     return JSON.stringify(r.payload.blocks.filter(b=>b.kind==='image'||b.text?.trim()||(b.kind==='check'&&b.checked)).map(({id,...b})=>b));
@@ -100,4 +107,4 @@ function validateGraph(revisions){
   if(count!==index.size)throw Error('记录版本关系损坏');
   return queue.map(id=>index.get(id));
 }
-module.exports={uuid,localDate,validDate,blocks,plan,validateRevision,heads,assetsOf,occurrence,sniffImage,validateGraph,hasNoteContent,validateDevice,selectHeads,contentKey};
+module.exports={uuid,localDate,validDate,blocks,plan,memo,isMemo,isTextEntity,validateRevision,heads,assetsOf,occurrence,sniffImage,validateGraph,hasNoteContent,validateDevice,selectHeads,contentKey};

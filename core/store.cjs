@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs');const path=require('node:path');const crypto=require('node:crypto');
-const {uuid,localDate,validDate,validateRevision,heads,assetsOf,occurrence,sniffImage,validateGraph,hasNoteContent,validateDevice,selectHeads,contentKey}=require('./model.cjs');
+const {uuid,localDate,validDate,validateRevision,heads,assetsOf,occurrence,sniffImage,validateGraph,hasNoteContent,validateDevice,selectHeads,contentKey,isMemo,isTextEntity}=require('./model.cjs');
 const {historyVersions,validateCheckpoint,ancestorIds}=require('./history.cjs');
 const {makeZip,readZip}=require('./zip.cjs');
 const retention=require('./retention.cjs');
@@ -29,9 +29,10 @@ class Store{
   setRetentionIndex(){const state=retention.state([...this.retentionEvents.values()]);this.retired=state.retired;this.firstEdited=state.firstEditedAt;this.retentionPolicy=state.policy;this.records.clear();}
   queueRetention(e){this.pendingRetentions.set(e.id,e);atomicWrite(path.join(this.root,'retention-pending.json'),JSON.stringify([...this.pendingRetentions.values()]));}
   finishRetention(e){this.importRetention(e);this.pendingRetentions.delete(e.id);atomicWrite(path.join(this.root,'retention-pending.json'),JSON.stringify([...this.pendingRetentions.values()]));}
-  importRetention(raw){
-    const e=retention.validateEvent(raw),old=this.retentionEvents.get(e.id);if(old){if(JSON.stringify(old)!==JSON.stringify(e))throw Error('历史清理编号重复');return;}
-    const next=new Map(this.retentionEvents);next.set(e.id,e);const index=retention.state([...next.values()]);validateGraph(retention.graph([...this.revisions.values()],index.retired));
+  importRetention(raw){return this.importRetentions([raw]);}
+  importRetentions(raws){
+    const next=new Map(this.retentionEvents);for(const raw of raws){const e=retention.validateEvent(raw),old=next.get(e.id);if(old&&JSON.stringify(old)!==JSON.stringify(e))throw Error('历史清理编号重复');next.set(e.id,e);}if(next.size===this.retentionEvents.size)return;
+    const index=retention.state([...next.values()]);validateGraph(retention.graph([...this.revisions.values()],index.retired));
     // Preserve an offline explicit save made against a revision another device
     // has already retired. Give it a fresh immutable identity before adoption.
     const saves=this.checkpointList().filter(c=>c.kind==='save'&&index.retired.has(c.revisionId)&&!(this.remote.checkpoints||[]).includes(c.id));
@@ -77,7 +78,7 @@ class Store{
   importCheckpoint(raw){const c=validateCheckpoint(raw);if(this.retired.has(c.revisionId))return c;if(this.revisions.get(c.revisionId)?.entityId!==c.entityId)throw Error('历史保存点缺少对应记录');const old=this.checkpoints.get(c.id);if(old){if(JSON.stringify(old)!==JSON.stringify(c))throw Error('历史保存点编号重复');return old;}atomicWrite(path.join(this.root,'checkpoints',c.id+'.json'),JSON.stringify(c));this.checkpoints.set(c.id,c);return c;}
   startManualHistory(revision){const ancestors=ancestorIds(revision,this.revisions);if(!this.checkpointList(revision.entityId).some(c=>c.kind==='start'&&ancestors.has(c.revisionId)))this.importCheckpoint({format:'riye-checkpoint',schema:1,id:uuid(),entityId:revision.entityId,revisionId:revision.id,deviceId:this.profile.deviceId,kind:'start',timestamp:new Date().toISOString()});}
   checkpoint({entityId,revisionId}){
-    const r=this.revisions.get(revisionId);if(!r||r.entityId!==entityId||!entityId.startsWith('note:'))throw Error('请先保存当前内容，再保存版本');
+    const r=this.revisions.get(revisionId);if(!r||r.entityId!==entityId||!isTextEntity(entityId))throw Error('请先保存当前内容，再保存版本');
     if(!hasNoteContent(r)&&!this.all(entityId).some(hasNoteContent))return{created:false,status:this.status()};
     const ancestors=ancestorIds(r,new Map(this.all(entityId).map(r=>[r.id,r]))),saved=this.checkpointList(entityId).filter(c=>c.kind==='save'&&ancestors.has(c.revisionId)).sort((a,b)=>b.timestamp.localeCompare(a.timestamp)||b.id.localeCompare(a.id));
     if(saved.length&&this.revisions.get(saved[0].revisionId).deleted===r.deleted&&contentKey(this.revisions.get(saved[0].revisionId))===contentKey(r))return{created:false,status:this.status()};
@@ -97,7 +98,7 @@ class Store{
     let revision=r;
     if(record.revision&&record.heads.length===1&&sameParents&&record.revision.deleted===r.deleted&&contentKey(record.revision)===contentKey({...r,effectiveDate:record.revision.effectiveDate}))revision=record.revision;
     else{this.autoBackup();this.importRevision(r);}
-    if(historyMode&&entityId.startsWith('note:')){this.startManualHistory(revision);if(historyMode==='manual')this.checkpoint({entityId,revisionId:revision.id});}
+    if(historyMode&&isTextEntity(entityId)){this.startManualHistory(revision);if(historyMode==='manual')this.checkpoint({entityId,revisionId:revision.id});}
     return{revision,record:this.get(entityId),status:this.status()};
   }
   deleteDay({date,parents}){
@@ -108,6 +109,10 @@ class Store{
     return {removed,status:this.status()};
   }
   plans(){return [...this.entities.keys()].filter(id=>id.startsWith('plan:')).map(id=>this.get(id)).filter(x=>x.conflict||x.heads.some(r=>!r.deleted));}
+  memos(includeDeleted=false){return [...this.entities.keys()].filter(isMemo).map(id=>this.get(id)).filter(r=>r.revision&&(includeDeleted||!r.revision.deleted)).map(r=>r.revision.deleted?{...r,lastContent:this.versions(r.entityId).find(v=>!v.deleted)?.payload||null}:r).sort((a,b)=>Number(!!b.revision.payload?.pinned)-Number(!!a.revision.payload?.pinned)||Date.parse(b.revision.timestamp)-Date.parse(a.revision.timestamp)||a.entityId.localeCompare(b.entityId));}
+  // Old clients cannot interpret memo records or their cleanup indexes.
+  hasMemos(){return [...this.entities.keys()].some(isMemo)||[...this.retired.values()].some(r=>isMemo(r.entityId))||[...this.firstEdited.keys()].some(isMemo)||[...this.pendingRetentions.values()].some(e=>e.retired.some(r=>isMemo(r.entityId))||Object.keys(e.firstEditedAt).some(isMemo));}
+  backupManifest(){return{format:'riye-backup',schema:this.hasMemos()?3:this.retentionEvents.size?2:1,exportedAt:new Date().toISOString(),datasetId:this.profile.datasetId,devices:this.deviceList(),history:this.checkpointList(),retention:[...this.retentionEvents.values()]};}
   schedule(day){
     const entries=[];
     for(const id of this.entities.keys())if(id.startsWith('plan:')){
@@ -122,11 +127,11 @@ class Store{
   hasAsset(id){return /^[a-f0-9]{64}$/.test(id)&&fs.existsSync(path.join(this.root,'assets',id+'.bin'));}
   readAsset(id){if(!this.hasAsset(id))throw Error('图片尚未下载');return fs.readFileSync(path.join(this.root,'assets',id+'.bin'));}
   importAsset(id,buf){if(!/^[a-f0-9]{64}$/.test(id)||crypto.createHash('sha256').update(buf).digest('hex')!==id)throw Error('图片校验失败，请重试同步');return this.addAsset(buf);}
-  status(){const r=new Set(this.remote.revisions||[]),a=new Set(this.remote.assets||[]),c=new Set(this.remote.checkpoints||[]),assets=new Set(this.assetIds());return{retentionEnabled:!!this.retentionPolicy&&this.retentionPolicy.mode!=="off",retentionProtocol:!!this.retentionEvents.size,retentionPolicy:this.retentionPolicy||retention.policy(),pendingRecords:[...this.revisions.keys()].filter(x=>!r.has(x)).length+[...this.checkpoints.keys()].filter(id=>!c.has(id)).length,pendingPhotos:[...assets].filter(x=>!a.has(x)).length,pendingDownloads:this.remote.pendingDownloads||0,pendingDevice:this.remote.deviceVersion!==this.profile.deviceNameUpdatedAt,deviceId:this.profile.deviceId,deviceName:this.profile.deviceName,devices:Object.fromEntries(this.deviceList().map(d=>[d.deviceId,d.name])),missingPhotos:[...new Set([...this.revisions.values()].flatMap(assetsOf))].filter(x=>!assets.has(x)).length,conflicts:[...this.entities.keys()].filter(x=>this.get(x).conflict).length,lastSync:this.remote.lastSync,lastError:this.remote.lastError,warnings:this.warnings,root:this.root};}
+  status(){const r=new Set(this.remote.revisions||[]),a=new Set(this.remote.assets||[]),c=new Set(this.remote.checkpoints||[]),assets=new Set(this.assetIds());return{memoProtocol: this.remote.schema===3,retentionEnabled:!!this.retentionPolicy&&this.retentionPolicy.mode!=="off",retentionProtocol:!!this.retentionEvents.size,retentionPolicy:this.retentionPolicy||retention.policy(),pendingRecords:[...this.revisions.keys()].filter(x=>!r.has(x)).length+[...this.checkpoints.keys()].filter(id=>!c.has(id)).length,pendingPhotos:[...assets].filter(x=>!a.has(x)).length,pendingDownloads:this.remote.pendingDownloads||0,pendingDevice:this.remote.deviceVersion!==this.profile.deviceNameUpdatedAt,deviceId:this.profile.deviceId,deviceName:this.profile.deviceName,devices:Object.fromEntries(this.deviceList().map(d=>[d.deviceId,d.name])),missingPhotos:[...new Set([...this.revisions.values()].flatMap(assetsOf))].filter(x=>!assets.has(x)).length,conflicts:[...this.entities.keys()].filter(x=>this.get(x).conflict).length,lastSync:this.remote.lastSync,lastError:this.remote.lastError,warnings:this.warnings,root:this.root};}
   updateRemote(data){this.remote={...this.remote,...data};atomicWrite(path.join(this.root,'sync-state.json'),JSON.stringify(this.remote));}
   backupBuffer(){
     const missing=[...new Set([...this.revisions.values()].flatMap(assetsOf))].filter(x=>!this.hasAsset(x));if(missing.length)throw Error('还有 '+missing.length+' 张图片尚未下载，请同步后再导出完整备份');
-    const entries=[['manifest.json',Buffer.from(JSON.stringify({format:'riye-backup',schema:this.retentionEvents.size?2:1,exportedAt:new Date().toISOString(),datasetId:this.profile.datasetId,devices:this.deviceList(),history:this.checkpointList(),retention:[...this.retentionEvents.values()]}))]];
+    const entries=[['manifest.json',Buffer.from(JSON.stringify(this.backupManifest()))]];
     for(const r of this.revisions.values())entries.push(['revisions/'+r.id+'.json',Buffer.from(JSON.stringify(r))]);
     for(const id of this.assetIds())entries.push(['assets/'+id+'.bin',this.readAsset(id)]);
     return makeZip(entries);
@@ -142,7 +147,7 @@ class Store{
   }
   restoreEntries(entries){
     let manifest;try{manifest=JSON.parse(entries.get('manifest.json').toString());}catch{throw Error('缺少日页备份说明');}
-    if(manifest.format!=='riye-backup'||![1,2].includes(manifest.schema))throw Error('不是日页支持的备份');
+    if(manifest.format!=='riye-backup'||![1,2,3].includes(manifest.schema))throw Error('不是日页支持的备份');
     if(manifest.devices!==undefined&&(!Array.isArray(manifest.devices)||manifest.devices.length>10000))throw Error('备份中的设备信息不正确');const devices=(manifest.devices||[]).map(validateDevice);
     const revisions=[],assets=[];
     for(const [name,data]of entries){if(name==='manifest.json')continue;
@@ -163,7 +168,7 @@ class Store{
     let before=null;if(this.revisions.size){before=path.join(this.root,'backups','before-restore-'+Date.now()+'.zip');this.exportBackup(before);}
     const byEntity=new Map();for(const r of revisions){if(!byEntity.has(r.entityId))byEntity.set(r.entityId,[]);byEntity.get(r.entityId).push(r);}
     const current=new Map([...byEntity.keys()].map(id=>[id,this.get(id).heads.map(r=>r.id)]));
-    for(const [id,name]of assets)this.importAsset(id,entries.get(name));for(const r of revisions)this.importRevision(r);for(const e of events)this.importRetention(e);for(const c of checkpoints)this.importCheckpoint(c);for(const d of devices)if(d.deviceId!==this.profile.deviceId)this.importDevice(d);
+    for(const [id,name]of assets)this.importAsset(id,entries.get(name));for(const r of revisions)this.importRevision(r);this.importRetentions(events);for(const c of checkpoints)this.importCheckpoint(c);for(const d of devices)if(d.deviceId!==this.profile.deviceId)this.importDevice(d);
     for(const [entityId,list]of byEntity){const h=heads(retention.graph(list,retired)),parents=[...new Set([...current.get(entityId),...h.map(r=>r.id)])];for(const r of h)this.save({entityId,parents,payload:r.payload,deleted:r.deleted});}
     return {records:byEntity.size,photos:assets.length,before};
   }
