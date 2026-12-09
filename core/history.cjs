@@ -1,10 +1,9 @@
 'use strict';
-const {heads,contentKey,hasNoteContent,validDate}=require('./model.cjs');
+const {heads,contentKey,hasNoteContent,isTextEntity}=require('./model.cjs');
 
 const uuidPattern=/^[a-f0-9-]{36}$/;
 function validateCheckpoint(value){
-  const note=/^note:(\d{4}-\d{2}-\d{2}):(intent|diary)$/.exec(value?.entityId);
-  if(value?.format!=='riye-checkpoint'||value.schema!==1||!uuidPattern.test(value.id)||!uuidPattern.test(value.revisionId)||!uuidPattern.test(value.deviceId)||!note||!validDate(note[1])||!['start','save'].includes(value.kind)||!Number.isFinite(Date.parse(value.timestamp)))throw Error('历史保存点格式不正确');
+  if(value?.format!=='riye-checkpoint'||value.schema!==1||!uuidPattern.test(value.id)||!uuidPattern.test(value.revisionId)||!uuidPattern.test(value.deviceId)||!isTextEntity(value.entityId)||!['start','save'].includes(value.kind)||!Number.isFinite(Date.parse(value.timestamp)))throw Error('历史保存点格式不正确');
   return {format:'riye-checkpoint',schema:1,id:value.id,entityId:value.entityId,revisionId:value.revisionId,deviceId:value.deviceId,kind:value.kind,timestamp:value.timestamp};
 }
 function ancestorIds(revision,index){
@@ -67,7 +66,7 @@ function historyVersions(revisions,events=[],explicitOnly=false){
   const seen=new Set(),result=[];
   // Current heads win over equal old checkpoints, regardless of clock skew.
   for(const r of [...current,...checkpoints.sort(newest)]){
-    if(!r.deleted&&!hasNoteContent(r)&&r.entityId.startsWith('note:')&&!saved.has(r.id)&&!(manual.has(r.id)&&current.some(x=>x.id===r.id)&&saved.size))continue;
+    if(!r.deleted&&!hasNoteContent(r)&&isTextEntity(r.entityId)&&!saved.has(r.id)&&!(manual.has(r.id)&&current.some(x=>x.id===r.id)&&saved.size))continue;
     const key=(r.deleted?'deleted:':'content:')+contentKey(r);
     if(seen.has(key))continue;seen.add(key);result.push(saved.get(r.id)||r);
   }

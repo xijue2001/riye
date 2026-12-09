@@ -63,7 +63,7 @@ class Dav{
   async list(dir){const url=this.root+dir+'/';const r=await this.request('PROPFIND',url,{headers:{Depth:'1','Content-Type':'application/xml'},body:'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>',limit:32*1024*1024});return listing(r.body.toString('utf8'),url);}
   async files(dir=''){const url=this.root+(dir?dir+'/':'');const r=await this.request('PROPFIND',url,{headers:{Depth:'1','Content-Type':'application/xml'},body:'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>',accept:[200,207,404],limit:32*1024*1024});return r.status===404?[]:fileListing(r.body.toString('utf8'),url);}
   async usage(){
-    await this.connect();const info=JSON.parse(await this.get('info.json',10000));if(info.format!=='riye-sync'||![1,2].includes(info.schema))throw Error('目录不是日页的同步目录');
+    await this.connect();const info=JSON.parse(await this.get('info.json',10000));if(info.format!=='riye-sync'||![1,2,3].includes(info.schema))throw Error('目录不是日页的同步目录');
     const groups={revisions:{bytes:0,files:0,unknown:0},assets:{bytes:0,files:0,unknown:0},checkpoints:{bytes:0,files:0,unknown:0},other:{bytes:0,files:0,unknown:0}},queue=[{dir:'',group:'other'}];let folders=0;
     while(queue.length){if(++folders>1000)throw Error('目录过多，请检查日页专用目录');const {dir,group}=queue.shift();for(const entry of await this.files(dir)){
       const child=dir?dir+'/'+entry.name:entry.name,nextGroup=!dir&&Object.hasOwn(groups,entry.name)?entry.name:group;
@@ -77,7 +77,13 @@ class Dav{
     let r=await this.request('GET',this.root+'info.json',{accept:[200,404],limit:10000});
     if(r.status===404){const info={format:'riye-sync',schema:1,datasetId:store.profile.datasetId||uuid()};await this.put('info.json',JSON.stringify(info));r=await this.request('GET',this.root+'info.json',{limit:10000});}
     let info;try{info=JSON.parse(r.body);}catch{throw Error('目录已存在其他内容，请使用应用专用同步目录');}
-    if(info.format!=='riye-sync'||![1,2].includes(info.schema))throw Error('目录不是日页支持的同步目录，请检查应用版本');store.setDataset(info.datasetId);this.info=info;
+    if(info.format!=='riye-sync'||![1,2,3].includes(info.schema))throw Error('目录不是日页支持的同步目录，请检查应用版本');store.setDataset(info.datasetId);this.info=info;
+  }
+  async requireSchema(store,minimum){
+    // Never lower a schema, including when another client enables retention.
+    const latest=JSON.parse(await this.get('info.json',10000));if(latest.format!=='riye-sync'||latest.datasetId!==store.profile.datasetId||![1,2,3].includes(latest.schema))throw Error('同步目录或版本已变化，请重新同步');
+    if(latest.schema<minimum)await this.put('info.json',JSON.stringify({...latest,schema:minimum}),true);
+    const info=JSON.parse(await this.get('info.json',10000));if(info.format!=='riye-sync'||info.datasetId!==store.profile.datasetId||![1,2,3].includes(info.schema)||info.schema<minimum)throw Error('同步格式升级未完成，请重试');this.info=info;
   }
   async test(){await this.connect();await this.ensure();const name='.connection-test-'+uuid()+'.txt',data=Buffer.from('riye-webdav-test');await this.put(name,data);const actual=await this.get(name,1000);if(!actual.equals(data))throw Error('文件写入校验失败');try{await this.request('DELETE',this.root+name,{accept:[200,204,404]});}catch{}return '目录读取、上传和下载测试成功';}
 }
@@ -87,11 +93,11 @@ class Sync{
   async pullRetentions(dav){
     const r=await dav.request('PROPFIND',dav.root+'retentions/',{headers:{Depth:'1','Content-Type':'application/xml'},accept:[200,207,404],limit:32*1024*1024});if(r.status===404)return;
     const events=[];for(const file of listing(r.body.toString(),dav.root+'retentions/').filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)))if(!this.store.retentionEvents.has(file.slice(0,-5))){const e=retention.validateEvent(JSON.parse(await dav.get('retentions/'+file,128*1024*1024)));if(file!==e.id+'.json')throw Error('历史清理编号不匹配');events.push(e);}
-    events.sort((a,b)=>a.timestamp.localeCompare(b.timestamp)||a.id.localeCompare(b.id));for(const e of events)this.store.importRetention(e);
+    events.sort((a,b)=>a.timestamp.localeCompare(b.timestamp)||a.id.localeCompare(b.id));this.store.importRetentions(events);
   }
   async pushRetentions(dav){
     if(!this.store.retentionEvents.size&&!this.store.pendingRetentions.size)return;
-    if(dav.info.schema===1){await dav.put('info.json',JSON.stringify({...dav.info,schema:2}),true);const info=JSON.parse(await dav.get('info.json',10000));if(info.schema!==2||info.datasetId!==this.store.profile.datasetId)throw Error('历史清理索引同步准备失败');dav.info=info;}
+    if(dav.info.schema===1)await dav.requireSchema(this.store,this.store.hasMemos()?3:2);
     await dav.request('MKCOL',dav.root+'retentions/',{accept:[200,201,204,405]});
     const existing=new Set(await dav.list('retentions'));for(const e of this.store.retentionEvents.values())if(!existing.has(e.id+'.json'))await this.publishRetention(dav,e);
     for(const e of this.store.pendingRetentions.values()){await this.publishRetention(dav,e);this.store.finishRetention(e);}
@@ -115,7 +121,7 @@ class Sync{
       for(const id of plan.visible){const r=store.revisions.get(id);if(!store.checkpointList(r.entityId).some(c=>c.kind==='save'&&c.revisionId===id))store.importCheckpoint({format:'riye-checkpoint',schema:1,id:uuid(),entityId:r.entityId,revisionId:id,deviceId:r.deviceId,kind:'save',timestamp:r.timestamp});}
       const removedIds=new Set(plan.retired.map(r=>r.id));for(const c of store.checkpointList())if(!removedIds.has(c.revisionId)&&!confirmed.has(c.id)){const file='checkpoints/'+c.id+'.json',data=JSON.stringify(c);await dav.put(file,data);if(JSON.stringify(validateCheckpoint(JSON.parse(await dav.get(file,10000))))!==data)throw Error('保留的历史版本写入校验失败');confirmed.add(c.id);}
       // Schema 2 makes older apps stop before reading a compacted graph.
-      if(dav.info.schema===1){await dav.put('info.json',JSON.stringify({...dav.info,schema:2}),true);const info=JSON.parse(await dav.get('info.json',10000));if(info.schema!==2||info.datasetId!==store.profile.datasetId)throw Error('清理准备未完成，未删除历史');dav.info=info;}
+      if(dav.info.schema===1)await dav.requireSchema(store,store.hasMemos()?3:2);
       await dav.request('MKCOL',dav.root+'retentions/',{accept:[200,201,204,405]});
       const timestamp=new Date(Math.max(Date.now(),...([...store.retentionEvents.values()].map(e=>Date.parse(e.timestamp)+1)))).toISOString(),event=retention.eventFor(plan,timestamp);
       store.queueRetention(event);await this.publishRetention(dav,event);store.finishRetention(event);
@@ -130,7 +136,7 @@ class Sync{
   async perform(config,maintenance){
     const store=this.store,dav=new Dav(config);const progress=(phase,current=0,total=0)=>this.notify({running:true,phase,current,total,...store.status()});
     try{
-      progress('正在连接');await dav.connect();await dav.ensure();await dav.dataset(store);await this.pushRetentions(dav);
+       progress('正在连接');await dav.connect();await dav.ensure();await dav.dataset(store);if(store.hasMemos()&&dav.info.schema<3)await dav.requireSchema(store,3);await this.pushRetentions(dav);
       // Publish our label before our revisions, so a peer receiving those
       // revisions can already resolve their source device without another run.
       const own=store.deviceInfo(),deviceFile='devices/'+own.deviceId+'.json';
@@ -164,6 +170,7 @@ class Sync{
       // Freeze one outgoing snapshot so an edit made mid-transfer cannot publish
       // a revision before its new image or parent has reached the server.
       const snapshot=validateGraph(store.graph()).map(r=>store.revisions.get(r.id)),snapshotIds=new Set(snapshot.map(r=>r.id)),checkpointSnapshot=store.checkpointList().filter(c=>snapshotIds.has(c.revisionId)),uploads=store.assetIds().filter(id=>!remoteAssets.has(id)||!confirmedAssets.has(id));
+      if(store.hasMemos()&&dav.info.schema<3)await dav.requireSchema(store,3);
       for(let i=0;i<uploads.length;i++){
         progress('上传照片',i+1,uploads.length);const id=uploads[i],file='assets/'+id+'.bin',data=store.readAsset(id);const result=await dav.put(file,data);
         let actual=await dav.get(file,50*1024*1024);
@@ -205,7 +212,7 @@ class Sync{
       const finalCheckpoints=(await dav.list('checkpoints')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)).map(n=>n.slice(0,-5));
       const pendingDownloads=finalRecords.filter(id=>!store.revisions.has(id)).length+finalCheckpoints.filter(id=>!store.checkpoints.has(id)&&!remoteCheckpoints.has(id)).length;
       // File names alone never certify a transfer, including interrupted PUTs.
-      store.updateRemote({revisions:finalRecords.filter(id=>confirmedRecords.has(id)),assets:finalAssets.filter(id=>confirmedAssets.has(id)),checkpoints:finalCheckpoints.filter(id=>confirmedCheckpoints.has(id)),pendingDownloads,deviceVersion:own.updatedAt,lastError:null});
+      store.updateRemote({revisions:finalRecords.filter(id=>confirmedRecords.has(id)),assets:finalAssets.filter(id=>confirmedAssets.has(id)),checkpoints:finalCheckpoints.filter(id=>confirmedCheckpoints.has(id)),pendingDownloads,deviceVersion:own.updatedAt,lastError:null,schema:dav.info.schema});
       const pending=store.status();if(!pending.pendingRecords&&!pending.pendingPhotos&&!pending.missingPhotos&&!pending.pendingDownloads&&!pending.pendingDevice)store.updateRemote({lastSync:new Date().toISOString()});
       let cleanup=null;const ready=store.status();if(maintenance&&(ready.pendingRecords||ready.pendingPhotos||ready.missingPhotos||ready.pendingDownloads||ready.pendingDevice))throw Error('还有内容未同步完成，请同步后再预览清理');
       if(maintenance?.preview)cleanup=await this.preview(dav,maintenance.preview);
