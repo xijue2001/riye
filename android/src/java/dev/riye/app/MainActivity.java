@@ -25,12 +25,17 @@ public final class MainActivity extends Activity {
     private static final String ORIGIN="https://appassets.androidplatform.net",PAGE=ORIGIN+"/assets/index.html",KEY_ALIAS="riye-webdav-password-v1";
     private WebView web;private Disk disk;private volatile boolean trusted=true;
     private final ExecutorService worker=Executors.newCachedThreadPool();
+    private Future<String> opening;
     private final ConcurrentMap<String,Call> calls=new ConcurrentHashMap<>();
-    private final OkHttpClient http=new OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS).writeTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build();
+    private static final class Network {
+        static final OkHttpClient http=new OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS).writeTimeout(20,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build();
+    }
     private String pickerId,exportId,restoreId;private JSONObject pickerContext,exportSnapshot;
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         try{disk=new Disk(new File(getFilesDir(),"data-v1"));}catch(Exception e){new AlertDialog.Builder(this).setMessage("本地数据暂时无法打开："+e.getMessage()).setPositiveButton("关闭",(d,w)->finish()).show();return;}
+        // Start private disk I/O while Android is initializing the WebView.
+        opening=worker.submit(()->disk.startup().toString());
         FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.rgb(240,243,235));web=new WebView(this);web.setBackgroundColor(Color.rgb(245,246,242));root.addView(web,new FrameLayout.LayoutParams(-1,-1));setContentView(root);
         if(Build.VERSION.SDK_INT>=30){
             getWindow().setDecorFitsSystemWindows(false);root.post(()->{WindowInsetsController controller=getWindow().getInsetsController();if(controller!=null)controller.setSystemBarsAppearance(WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);});
@@ -66,6 +71,11 @@ public final class MainActivity extends Activity {
     private void reply(String id,Object value,Exception error){
         try{JSONObject r=new JSONObject().put("id",id).put("ok",error==null);if(error==null)r.put("value",value==null?JSONObject.NULL:value);else r.put("error",error.getMessage()==null?"操作未完成":error.getMessage());js("window.__riyeReply("+r.toString()+")");}catch(Exception ignored){}
     }
+    private synchronized String takeStartup()throws Exception{
+        // A later page load must never reuse a pre-edit snapshot.
+        Future<String> first=opening;opening=null;
+        return first==null?disk.startup().toString():first.get();
+    }
     public final class NativeBridge {
         @JavascriptInterface public String fs(String json){try{if(!trusted)throw new IOException("页面来源不正确");Object value=disk.operation(new JSONObject(json));return new JSONObject().put("ok",true).put("value",value==null?JSONObject.NULL:value).toString();}catch(Exception e){return "{\"ok\":false,\"error\":"+JSONObject.quote(e.getMessage()==null?"本地保存未完成":e.getMessage())+"}";}}
         @JavascriptInterface public void cancel(String id){Call call=calls.get(id);if(call!=null)call.cancel();}
@@ -74,7 +84,12 @@ public final class MainActivity extends Activity {
                 if(Arrays.asList("pick-images","export-backup","open-restore","finish").contains(op)){runOnUiThread(()->{try{uiRequest(id,op,a);}catch(Exception e){reply(id,null,e);}});return;}
                 worker.execute(()->{try{Object value;
                     switch(op){
-                        case "startup":value=disk.startup();break;
+                        case "startup":{
+                            String initial=takeStartup();
+                            js("window.__riyeReply({id:"+JSONObject.quote(id)+",ok:true,value:"+initial+"})");return;
+                        }
+                        case "read-revisions":value=disk.readRevisions(a.getJSONArray("ids"));break;
+                        case "save-index":value=disk.saveIndex(a.getString("text"));break;
                         case "http":value=httpRequest(id,a);break;
                         case "load-config":value=loadConfig();break;
                         case "save-config":saveConfig(a);value=true;break;
@@ -91,7 +106,7 @@ public final class MainActivity extends Activity {
         String url=a.getString("url"),method=a.optString("method","GET");if(!url.matches("https?://.*"))throw new IOException("服务地址不正确");
         JSONObject headers=a.optJSONObject("headers");Request.Builder b=new Request.Builder().url(url);if(headers!=null)for(Iterator<String> it=headers.keys();it.hasNext();){String key=it.next();b.header(key,headers.getString(key));}
         RequestBody body=null;if(a.has("body")&&!a.isNull("body"))body=RequestBody.create(Base64.getDecoder().decode(a.getString("body")),MediaType.parse(headers==null?"application/octet-stream":headers.optString("Content-Type","application/octet-stream")));
-        Call call=http.newCall(b.method(method,body).build());calls.put(id,call);
+        Call call=Network.http.newCall(b.method(method,body).build());calls.put(id,call);
         try(Response response=call.execute()){
             ByteArrayOutputStream out=new ByteArrayOutputStream();if(response.body()!=null)try(InputStream in=response.body().byteStream()){byte[] buf=new byte[65536];long total=0;int n;while((n=in.read(buf))!=-1){if((total+=n)>128L*1024*1024)throw new IOException("远程文件过大");out.write(buf,0,n);}}
             JSONObject h=new JSONObject();for(String name:response.headers().names())h.put(name,response.header(name));return new JSONObject().put("status",response.code()).put("headers",h).put("body",Base64.getEncoder().encodeToString(out.toByteArray()));

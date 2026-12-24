@@ -36,7 +36,7 @@ python3 android/build.py
 
 Windows构建会使用`.exe`版SDK工具、当前Python解释器和UTF-8源码。已有Android SDK可通过`ANDROID_SDK_ROOT`指定；须包含API 36与Build Tools 36.0.0。项目内`android/.tools/sdk-extracted/`的已校验工具优先使用，Windows和Linux的安卓构建采用同一份Java与共享界面源码。
 
-输出：`dist/Riye-Android-v0.1.8.apk`。安装包面向 Android 8.0 及以上，target API 36，无本机 CPU 库，适用于 Redmi 的 ARM64 设备。只申请 INTERNET 权限；图片和备份使用系统文档选择器。
+输出为 `dist/Riye-Android-v0.1.9.apk`。安装包面向 Android 8.0 及以上，target API 36，无本机 CPU 库，适用于 Redmi 的 ARM64 设备。只申请 INTERNET 权限；图片和备份使用系统文档选择器。
 
 ## 自动验证
 
@@ -68,7 +68,7 @@ python3 android/tools/emulator_setup.py
 python3 android/tools/native_qa.py
 ```
 
-本次开发环境未完成模拟器启动，不能把下列可选测试视为已通过。具备硬件虚拟化的开发主机可重新运行。
+上述脚本针对 Linux 环境。0.1.9 在 Windows 主机的独立 Android 16 模拟器中另行验证过启动、覆盖安装和本机模拟 WebDAV，详见下方记录。
 
 模拟器检查把正式 APK 与独立测试 APK 装入临时模拟设备。它测试 WebView、原生文件、KeyStore 和 OkHttp/WebDAV。测试桥只在独立测试 APK 的运行期间添加，正式 APK 不包含测试入口。
 
@@ -102,6 +102,14 @@ python3 scripts/package.py --source-only
 先校验清理事件，再删除正文和对应历史标记。待上传清理事件以 retention-pending.json 保存，失败或进程重启后修复不完整上传，遇到有效但不同的远端事件拒绝覆盖。首次清理升级 info.json 至 schema 2 阻止旧客户端读取断开的原始关联。完整备份同步升级 schema 2，并在 manifest.retention 保留索引；未启用清理时仍生成 schema 1 备份。
 
 清理不移除原图、固定计划或 NAS 快照。本机配置、日记、retention.json、retention-pending.json 和 retentions/ 都属于私有数据，不提交到源码或发布附件。
+
+## 安卓启动索引（0.1.9）
+
+应用私有目录中的 `startup-v1.idx` 保存已校验版本的文件大小、修改时间、版本关系、设备和时间等元数据、非空标志及图片编号，不含正文。索引使用 CRC32 检测意外损坏并以临时文件原子替换。每次启动以原目录为准，重新读取新增、变化、无效的条目，剔除已移除的条目。索引损坏或未写入时从原记录分批重建。原始文件仍用于同步、恢复和完整备份。新索引不进备份、云端或源码包。
+
+`node --test tests/mobile-index.test.cjs` 覆盖重建、增量读取、损坏、冲突、备份、清理后的父版本和双端同步。先运行 `node mobile/build.cjs` 再运行 `node tests/retention-ui.cjs`，以 6,000 条虚构历史检验首次建索引及三次重启，检查重启未重新读取旧正文。`DiskTest` 验证校验失败、读取边界、分批读取、原图及流式备份。
+
+Android 16 x86_64 模拟器使用同一份 1,000 天、6,001 个版本、100 个手动保存点的模拟数据。每次结束应用进程，从启动 Activity 到页面首次可检测到日记输入框计时，剔除首次建索引，两个版本各 5 次。0.1.8 中位数 1,343 ms，0.1.9 中位数 718 ms，升级后首次建索引 2,160 ms。离线新增版本重启后，复用 6,001 条、补读 1 条。设备实际表现受存储和 WebView 影响。
 
 ## 记事本（0.1.8）
 

@@ -6,7 +6,7 @@ const {makeZip,readZip}=require('./zip.cjs');
 const retention=require('./retention.cjs');
 function atomicWrite(file,data){fs.mkdirSync(path.dirname(file),{recursive:true});const tmp=file+'.'+uuid()+'.tmp';try{const fd=fs.openSync(tmp,'wx');try{fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.renameSync(tmp,file);}finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}}
 class Store{
-  constructor(root,{deviceName='电脑'}={}){
+  constructor(root,{deviceName='电脑',indexedRevisions=null}={}){
     this.root=root;this.revisions=new Map();this.entities=new Map();this.checkpoints=new Map();this.warnings=[];this.knownDevices=new Map();this.records=new Map();this.retentionEvents=new Map();this.retired=new Map();this.firstEdited=new Map();this.retentionPolicy=null;
     const retentionFile=path.join(root,'retention.json');if(fs.existsSync(retentionFile)){const events=JSON.parse(fs.readFileSync(retentionFile,'utf8'));for(const raw of events){const e=retention.validateEvent(raw);this.retentionEvents.set(e.id,e);}this.setRetentionIndex();}
     this.pendingRetentions=new Map();const pendingFile=path.join(root,'retention-pending.json');if(fs.existsSync(pendingFile))for(const raw of JSON.parse(fs.readFileSync(pendingFile,'utf8'))){const e=retention.validateEvent(raw);this.pendingRetentions.set(e.id,e);}
@@ -17,7 +17,11 @@ class Store{
     this.importDevice(this.deviceInfo());
     for(const name of fs.readdirSync(path.join(root,'revisions')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))){
       if(this.retired.has(name.slice(0,-5)))continue;
-      try{const r=validateRevision(JSON.parse(fs.readFileSync(path.join(root,'revisions',name),'utf8')));if(name!==r.id+'.json')throw Error();this.addIndex(r);}catch{this.warnings.push('一条本地记录无法读取：'+name);}
+      try{
+        const r=indexedRevisions?indexedRevisions.get(name.slice(0,-5)):validateRevision(JSON.parse(fs.readFileSync(path.join(root,'revisions',name),'utf8')));
+        if(!r||name!==r.id+'.json')throw Error();
+        this.addIndex(r);
+      }catch{this.warnings.push('一条本地记录无法读取：'+name);}
     }
     for(const name of fs.readdirSync(path.join(root,'checkpoints')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)))try{const c=validateCheckpoint(JSON.parse(fs.readFileSync(path.join(root,'checkpoints',name),'utf8')));if(this.retired.has(c.revisionId))continue;if(name!==c.id+'.json'||this.revisions.get(c.revisionId)?.entityId!==c.entityId)throw Error();this.checkpoints.set(c.id,c);}catch{this.warnings.push('一个历史保存点无法读取');}
     this.remote={revisions:[],assets:[],checkpoints:[],lastSync:null,lastError:null};

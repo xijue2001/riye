@@ -25,6 +25,7 @@ assets/
 backups/
 profile.json
 sync-state.json
+startup-v1.idx
 devices/
 # Temporary QA and editor files
 .qa*

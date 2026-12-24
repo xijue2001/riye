@@ -20,7 +20,19 @@ async function check(mobile){
 async function startup(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'riye-startup-ui-')),s=new Store(root),deviceId=s.profile.deviceId;let app;
  for(let day=0;day<1000;day++){const date=new Date(Date.parse('2023-01-01')+day*86400000).toISOString().slice(0,10),entityId='note:'+date+':diary';let parent=null;for(let i=0;i<6;i++){const r={schema:1,id:uuid(),deviceId,entityId,parents:parent?[parent]:[],timestamp:date+'T10:00:0'+i+'.000Z',effectiveDate:date,deleted:false,payload:{blocks:[{id:uuid(),kind:'text',text:'仅用于性能验证的虚构文本。'.repeat(40)}]}};fs.writeFileSync(path.join(root,'revisions',r.id+'.json'),JSON.stringify(r));parent=r.id;}}
- try{const started=Date.now();app=await _electron.launch({executablePath,args:['--no-sandbox','--disable-gpu',path.join(__dirname,'mobile-host.cjs')],env:{...process.env,RIYE_TEST_DIR:root},timeout:30000});const p=await app.firstWindow();await p.waitForSelector('[data-document]',{timeout:30000});const metrics=await app.evaluate(()=>global.__riyeBridgeMetrics);assert.equal(metrics.startup,1);assert.equal(metrics.fsReads,0);assert(metrics.fsCalls<30);console.log(JSON.stringify({startupFixture:6000,elapsedMs:Date.now()-started,...metrics}));
+ try{
+  for(const pass of ['build','reopen','reopen','reopen']){
+   const started=Date.now();
+   app=await _electron.launch({executablePath,args:['--no-sandbox','--disable-gpu',path.join(__dirname,'mobile-host.cjs')],env:{...process.env,RIYE_TEST_DIR:root},timeout:30000});
+   const p=await app.firstWindow();await p.waitForSelector('[data-document]',{timeout:30000});
+   const metrics=await app.evaluate(()=>global.__riyeBridgeMetrics);
+   assert.equal(metrics.startup,1);assert.equal(metrics.fsReads,0);assert(metrics.fsCalls<30);
+   assert.equal(metrics.bodies,pass==='build'?6000:0);
+   assert.equal(metrics.indexWrites,pass==='build'?1:0);
+   assert.equal(await p.evaluate(async()=>(await window.daybook.init()).status.pendingRecords),6000);
+   console.log(JSON.stringify({pass,startupFixture:6000,elapsedMs:Date.now()-started,...metrics}));
+   await app.close();app=null;
+  }
  }finally{if(app)await app.close();fs.rmSync(root,{recursive:true,force:true});}
 }
 (async()=>{await check(false);await check(true);await startup();})().catch(e=>{console.error(e);process.exitCode=1;});

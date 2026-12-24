@@ -1,5 +1,5 @@
 'use strict';
-const {uuid,isTextEntity}=require('./model.cjs');
+const {uuid,isTextEntity,revisionSummary,assetsOf}=require('./model.cjs');
 const ID=/^[a-f0-9-]{36}$/;
 function policy(raw={mode:'days',days:30,count:100}){
  const out={mode:raw.mode,days:Number(raw.days??30),count:Number(raw.count??100)};
@@ -32,7 +32,15 @@ function graph(revisions,retired){
    if(visiting.has(next))throw Error('清理记录版本关系损坏');visiting.add(next);stack.push([next,true]);for(const p of old.parents)if(retired.has(p)&&!cache.has(p))stack.push([p,false]);
   }return cache.get(id);
  }
- return revisions.filter(r=>!retired.has(r.id)).map(r=>({...r,parents:[...new Set(r.parents.flatMap(id=>resolve(id,r.entityId)))]}));
+ return revisions.filter(r=>!retired.has(r.id)).map(r=>{
+  // Spreading a lazy revision would read its body even for a graph check.
+  if(r[revisionSummary]&&(!retired.size||!r.parents.some(id=>retired.has(id))))return r;
+  const parents=[...new Set(r.parents.flatMap(id=>resolve(id,r.entityId)))];
+  if(r[revisionSummary]){
+   const copy=Object.defineProperties({},Object.getOwnPropertyDescriptors(r));copy.parents=parents;return copy;
+  }
+  return {...r,parents};
+ });
 }
 function plan(store,raw,now=Date.now()){
  const selected=policy(raw),keep=new Set(),firstEditedAt={},visible=new Set();let histories=0;
@@ -45,7 +53,7 @@ function plan(store,raw,now=Date.now()){
   histories+=versions.filter(r=>!keep.has(r.id)).length;
  }
  const retired=[...store.revisions.values()].filter(r=>!keep.has(r.id)).map(({id,entityId,parents})=>({id,entityId,parents}));
- const kept=[...store.revisions.values()].filter(r=>keep.has(r.id)),photos=new Set(kept.flatMap(r=>r.payload?.blocks?.filter(b=>b.kind==='image').map(b=>b.assetId)||[]));
+ const kept=[...store.revisions.values()].filter(r=>keep.has(r.id)),photos=new Set(kept.flatMap(assetsOf));
  return{policy:selected,retired,firstEditedAt,histories,visible:[...visible],assets:store.assetIds().filter(id=>!photos.has(id)),remaining:kept.length};
 }
 function eventFor(plan,timestamp=new Date().toISOString()){return validateEvent({format:'riye-retention',schema:1,id:uuid(),timestamp,policy:plan.policy,retired:plan.retired,firstEditedAt:plan.firstEditedAt});}
