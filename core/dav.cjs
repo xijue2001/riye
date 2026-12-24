@@ -108,6 +108,9 @@ class Sync{
     if(JSON.stringify(verified)!==data)throw Error('历史清理索引写入校验失败，未删除历史');
   }
   async preview(dav,raw){
+    // Retention may compare many historical bodies. On Android read those
+    // in asynchronous batches before entering the synchronous planner.
+    if(this.store.prepareRetention)await this.store.prepareRetention();
     const plan=retention.plan(this.store,raw),counts={revisions:0,checkpoints:0,bytes:0,unknown:0},retired=new Set([...this.store.retired.keys(),...plan.retired.map(r=>r.id)]);
     for(const file of await dav.files('revisions'))if(retired.has(file.name.slice(0,-5))){counts.revisions++;if(file.bytes===null)counts.unknown++;else counts.bytes+=file.bytes;}
     for(const file of await dav.files('checkpoints')){if(!/^[a-f0-9-]{36}\.json$/.test(file.name))continue;const c=this.store.checkpoints.get(file.name.slice(0,-5))||validateCheckpoint(JSON.parse(await dav.get('checkpoints/'+file.name,10000)));if(retired.has(c.revisionId)){counts.checkpoints++;if(file.bytes===null)counts.unknown++;else counts.bytes+=file.bytes;}}

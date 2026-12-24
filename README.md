@@ -1,6 +1,6 @@
 # 日页 · Windows 与 Android
 
-版本：0.1.8。用于每天的打算、日记、照片、灵感便签和具体课次/训练安排。
+版本 0.1.9。用于每天的打算、日记、照片、灵感便签和具体课次/训练安排。
 
 安卓安装与操作见 [ANDROID.md](ANDROID.md)，开发与构建见 [BUILDING.md](BUILDING.md)。Windows 0.1.0 已收到用户试用及 NAS 读写成功反馈；安卓使用同一套记录格式和现有同步目录。
 
@@ -16,8 +16,8 @@
 
 | 平台 | 版本与下载 | 状态 |
 |---|---|---|
-| Windows 10/11 x64 | [v0.1.8](https://github.com/xijue2001/riye/releases/tag/v0.1.8) | 新增记事本与灵感便签 |
-| Android | [v0.1.8](https://github.com/xijue2001/riye/releases/tag/v0.1.8) | 预发布，沿用原更新签名 |
+| Windows 10/11 x64 | [v0.1.9](https://github.com/xijue2001/riye/releases/tag/v0.1.9) | 已使用 Windows 0.1.8 的设备可继续同步 |
+| Android | [v0.1.9](https://github.com/xijue2001/riye/releases/tag/v0.1.9) | 安卓启动提速，沿用原更新签名，可覆盖安装 |
 
 历史包保留在[Windows 0.1.0](https://github.com/xijue2001/riye/releases/tag/windows-v0.1.0)与[Android 0.1.0](https://github.com/xijue2001/riye/releases/tag/android-v0.1.0)。
 
@@ -32,6 +32,10 @@
 5. 在“我的计划”创建指定日期、每周重复或课程/阶段安排。
 
 本版面向 Windows 10/11 的 x64 电脑。如果电脑是 ARM 或 32 位，请先告知。
+
+## 0.1.9 安卓启动
+
+手机首次打开会建立本地索引。再次打开时优先加载当天内容，过往日记和历史版本按需读取。“同步与备份 → 本地存储信息”可查看本次加载耗时。沿用原安卓签名，直接覆盖安装即可。可继续和 Windows 0.1.8 同步。
 
 ## 0.1.8 记事本
 
@@ -121,7 +125,7 @@
 - 已在真实 Electron 桌面运行环境测试文字编辑、勾选、粘贴图片、跨日带入、星期计划、课程日期、搜索、ZIP导出、退出前保存和重启读取。
 - Windows 包使用官方 Electron 44.7.2 x64 运行时，并核对发布包的 SHA-256。本次已在 Windows Electron 环境验证启动、编辑、重启、备份与历史恢复；其他设备环境仍需实际使用验证。
 - 已收到 Windows 版现有 NAS WebDAV 读写测试成功的截图及试用无明显问题的反馈。安卓与电脑互通测试使用独立测试服务；手机与真实 NAS 仍需实际试用。
-- 已制作沿用原更新签名的 Android 0.1.6 APK。手机采用前台手动同步，详细安装、配置、验证情况见 ANDROID.md。
+- Android 0.1.9 已在 Android 16 模拟器上验证覆盖安装和冷启动，尚未在实体手机上测试。手机采用前台手动同步，详见 [ANDROID.md](ANDROID.md)。
 - 第一版尚无应用自动更新和后台常驻同步；关闭软件后不继续同步。历史与草稿清理可在“同步与备份”预览启用。
 - 当前完整备份的总数据上限为1 GB，单张图片上限为50 MB；超过备份容量时会明确提示，不生成无法恢复的备份。
 

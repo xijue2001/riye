@@ -77,11 +77,16 @@ async function renderToday(){
   const label=state.date===today()?'今天':shortDate(state.date);
   const scheduleHTML=data.schedule.length?`<div class="section-heading"><h2>当天计划</h2><button class="quiet" data-action="plan-new">＋ 添加计划</button></div><div class="schedule-grid">${data.schedule.map((p,i)=>`<button class="card schedule-item" data-action="schedule-detail" data-index="${i}"><span class="schedule-icon">${p.kind==='course'?'▤':p.kind==='weekly'?'↻':'◷'}</span><div><strong>${esc(p.title)}</strong><p>${esc(p.content.split('\n')[0]||'点击查看具体内容')}</p></div>${p.time?`<time>${esc(p.time)}</time>`:''}</button>`).join('')}</div>`:`<div class="daily-plan-empty"><span>当天计划：<strong>无</strong></span><button class="quiet" data-action="plan-new">＋ 添加计划</button></div>`;
   $('#view').innerHTML=header(label,`${state.date} · ${weekday(state.date)}`,dateControls())+scheduleHTML+`<div class="writing-grid"><div>${editorHTML(state.docs.get(data.intent.entityId),'intent')}${editorHTML(state.docs.get(data.diary.entityId),'diary')}</div><aside class="reference ${api.platform==='android'&&!state.refOpen?'mobile-collapsed':''}"><div class="reference-heading"><h2>参考前几天</h2><button class="reference-toggle" data-action="ref-toggle">${state.refOpen?'收起 ↑':'展开 ↓'}</button></div><div class="reference-nav"><button data-action="ref-prev" aria-label="参考前一天">‹</button><button id="reference-date" class="date-picker" data-action="calendar" data-target="reference" aria-label="参考日期">${state.refDate}</button><button data-action="ref-next" aria-label="参考后一天">›</button></div><div id="reference-copy" class="reference-copy"></div><button class="secondary" data-action="carry-selection">↳ 带入选中文字</button></aside></div>`;
-  state.remoteUpdate=false;await renderReference();
+  state.remoteUpdate=false;
+  if(api.platform!=='android'||state.refOpen||!matchMedia('(max-width:760px)').matches)await renderReference();
+  else state.refSelection='';
 }
+if(api.platform==='android')matchMedia('(max-width:760px)').addEventListener('change',e=>{
+  if(!e.matches&&state.page==='today'&&$('#reference-copy'))renderReference().catch(err=>toast(err.message));
+});
 async function renderReference(){const r=await api.day(state.refDate);$('#reference-date').textContent=state.refDate;$('#reference-copy').innerHTML=r.intent.revision&&!r.intent.revision.deleted?readOnlyBlocks(r.intent.revision.payload.blocks):'<p class="muted">这一天还没有写下打算。</p>';state.refSelection='';}
 async function renderHistory(){
-  const list=await api.history();state.history=list;
+  const list=await api.history();if(state.page!=='history')return;state.history=list;
   $('#view').innerHTML=header('过往记录','',`<button id="history-date" class="secondary date-picker" data-action="calendar" data-target="history" aria-label="跳转日期">${state.date} ▾</button>`)+`<div class="filters"><input id="history-search" type="search" placeholder="搜索打算、日记里的文字…" aria-label="搜索历史"><label class="history-deleted-toggle"><input id="include-deleted" type="checkbox" ${state.showDeleted?'checked':''}>显示已删除及空白记录</label></div><div id="history-results"></div>`;filterHistory('');
 }
 function filterHistory(query){
@@ -220,7 +225,7 @@ document.addEventListener('click',async e=>{
     if(action==='day-delete')await confirmDayDelete(b.dataset.date);
     if(action==='day-delete-confirm'){b.disabled=true;try{const result=await api.deleteDay(state.dayDelete);updateStatus(result.status);$('#modal').close();await renderHistory();toast('已删除这一天的打算和日记，历史版本仍可恢复。');}finally{b.disabled=false;}}
     if(action==='refresh-day') {await flush();await renderToday();}if(action==='day-prev')await navigate('today',shift(state.date,-1));if(action==='day-next')await navigate('today',shift(state.date,1));if(action==='day-today')await navigate('today',today());if(action==='open-day')await navigate('today',b.dataset.date);
-    if(action==='ref-toggle'){state.refOpen=!state.refOpen;b.closest('.reference').classList.toggle('mobile-collapsed',!state.refOpen);b.textContent=state.refOpen?'收起 ↑':'展开 ↓';}
+    if(action==='ref-toggle'){state.refOpen=!state.refOpen;b.closest('.reference').classList.toggle('mobile-collapsed',!state.refOpen);b.textContent=state.refOpen?'收起 ↑':'展开 ↓';if(state.refOpen&&api.platform==='android')await renderReference();}
     if(action==='ref-prev'||action==='ref-next'){state.refDate=shift(state.refDate,action==='ref-prev'?-1:1);await renderReference();}
     if(action==='carry-selection'){const text=state.refSelection.trim();if(!text){toast('先在参考内容里选中想带入的文字。');return;}const doc=state.docs.get('note:'+state.date+':intent');doc.blocks.push({id:uid(),kind:'text',text});mark(doc);redrawDoc(doc,doc.blocks.at(-1).id);toast('已追加到今天，旧记录保留。');}
     if(action==='insert-text')insertBlocks(b.dataset.doc,[{id:uid(),kind:'text',text:''}]);if(action==='insert-check')insertBlocks(b.dataset.doc,[{id:uid(),kind:'check',text:'',checked:false}]);
