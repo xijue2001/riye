@@ -40,12 +40,40 @@ function fileListing(xml,url){
 class Dav{
   constructor(config){this.config=normalizeConfig(config);this.root=null;}
   rootFor(endpoint){return endpoint.replace(/\/$/,'')+'/'+this.config.directory.replace(/^\/+|\/+$/g,'').split('/').map(encodeURIComponent).join('/')+'/';}
-  async request(method,url,{body,headers={},accept=[200,201,204,207],limit=128*1024*1024,timeout=20000}={}){
-    const auth=Buffer.from(this.config.username+':'+this.config.password).toString('base64');let res;
-    try{res=await fetch(url,{method,body,headers:{Authorization:'Basic '+auth,...headers},redirect:'error',signal:AbortSignal.timeout(timeout)});}catch{throw Error('连接失败或超时，请确认服务地址、内网或 Tailscale 连接');}
-    if(!accept.includes(res.status)){await res.body?.cancel();const msg={401:'账号或密码不正确',403:'目录没有读写权限',404:'同步文件或目录不存在',405:'服务不支持所需的 WebDAV 操作',409:'目录不存在或写入冲突',412:'记录已存在'};throw Object.assign(Error(msg[res.status]||'WebDAV 返回错误 '+res.status),{status:res.status});}
-    let total=0;const parts=[];if(res.body)for await(const b of res.body){total+=b.length;if(total>limit){await res.body.cancel().catch(()=>{});throw Error('远程文件超过允许大小');}parts.push(Buffer.from(b));}
-    return {status:res.status,body:Buffer.concat(parts),headers:res.headers};
+  async request(method,url,{body,headers={},accept=[200,201,204,207],limit=128*1024*1024,timeout}={}){
+    const directory=method==='PROPFIND'&&headers.Depth==='1';
+    // A large listing can take minutes even with a healthy connection.
+    // Android buffers the response in OkHttp (which has its own idle timeout).
+    // On desktop also bound the time between chunks after headers arrive.
+    const controller=new AbortController();
+    let timedOut=false;
+    const abort=()=>{timedOut=true;controller.abort();};
+    const deadline=setTimeout(abort,timeout??(directory?300000:20000));
+    let idle;
+    const resetIdle=()=>{clearTimeout(idle);idle=setTimeout(abort,20000);};
+    try{
+      const auth=Buffer.from(this.config.username+':'+this.config.password).toString('base64');
+      let res;
+      try{res=await fetch(url,{method,body,headers:{Authorization:'Basic '+auth,...headers},redirect:'error',signal:controller.signal});}
+      catch{throw Error('连接失败或超时，请确认服务地址、内网或 Tailscale 连接');}
+      if(!accept.includes(res.status)){await res.body?.cancel();const msg={401:'账号或密码不正确',403:'目录没有读写权限',404:'同步文件或目录不存在',405:'服务不支持所需的 WebDAV 操作',409:'目录不存在或写入冲突',412:'记录已存在'};throw Object.assign(Error(msg[res.status]||'WebDAV 返回错误 '+res.status),{status:res.status});}
+      let total=0;const parts=[];
+      if(directory)resetIdle();
+      if(res.body)for await(const b of res.body){
+        total+=b.length;
+        if(total>limit){controller.abort();throw Error('远程文件超过允许大小');}
+        if(directory&&b.length)resetIdle();
+        parts.push(Buffer.from(b));
+      }
+      const data=Buffer.concat(parts);
+      if(directory&&res.status!==404&&!/<\/(?:[\w.-]+:)?multistatus\s*>\s*$/i.test(data.toString('utf8',Math.max(0,total-1024)))){
+        throw Error('云端目录未完整返回，请重新同步');
+      }
+      return {status:res.status,body:data,headers:res.headers};
+    }catch(e){
+      if(timedOut)throw Error(directory?'读取云端目录超时，请检查网络后重新同步':'传输超时，请检查网络后重试');
+      throw e;
+    }finally{clearTimeout(deadline);clearTimeout(idle);}
   }
   async connect(){
     const endpoints=[...new Set([this.config.primary,this.config.secondary].filter(Boolean))];if(!endpoints.length)throw Error('请先在设置中填写 WebDAV 地址');let last;
@@ -60,7 +88,7 @@ class Dav{
     for(const seg of segments){p+='/'+seg;await ensureDir(u.origin+p+'/');}
     for(const dir of ['revisions','assets','devices','checkpoints'])await ensureDir(this.root+dir+'/');
   }
-  async list(dir){const url=this.root+dir+'/';const r=await this.request('PROPFIND',url,{headers:{Depth:'1','Content-Type':'application/xml'},body:'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>',limit:32*1024*1024});return listing(r.body.toString('utf8'),url);}
+  async list(dir){const url=this.root+dir+'/';const r=await this.request('PROPFIND',url,{headers:{Depth:'1','Content-Type':'application/xml'},body:'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',limit:32*1024*1024});return listing(r.body.toString('utf8'),url);}
   async files(dir=''){const url=this.root+(dir?dir+'/':'');const r=await this.request('PROPFIND',url,{headers:{Depth:'1','Content-Type':'application/xml'},body:'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>',accept:[200,207,404],limit:32*1024*1024});return r.status===404?[]:fileListing(r.body.toString('utf8'),url);}
   async usage(){
     await this.connect();const info=JSON.parse(await this.get('info.json',10000));if(info.format!=='riye-sync'||![1,2,3].includes(info.schema))throw Error('目录不是日页的同步目录');
@@ -149,9 +177,11 @@ class Sync{
       const confirmedRecords=new Set(store.remote.revisions||[]),confirmedAssets=new Set(store.remote.assets||[]),confirmedCheckpoints=new Set(store.remote.checkpoints||[]),received=new Set(),receivedCheckpoints=new Set();
       let remoteIds=[],remoteAssets=new Set(),remoteCheckpoints=new Set();
       const pull=async()=>{
+        const previousRetentions=store.retentionEvents.size;
         await this.pullRetentions(dav);
         remoteCheckpoints=new Set((await dav.list('checkpoints')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)).map(n=>n.slice(0,-5)));
         const events=[];for(const id of remoteCheckpoints)if(!store.checkpoints.has(id)){const c=validateCheckpoint(JSON.parse(await dav.get('checkpoints/'+id+'.json',10000)));if(c.id!==id)throw Error('远程历史保存点编号不匹配');if(!store.retired.has(c.revisionId))events.push(c);}
+        progress('读取云端版本目录');
         remoteIds=(await dav.list('revisions')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)&&!store.retired.has(n.slice(0,-5))).map(n=>n.slice(0,-5));
         const incoming=new Map(),needed=[...new Set([...remoteIds,...events.map(c=>c.revisionId)])].filter(id=>!store.revisions.has(id)),queued=new Set(needed);
         for(let i=0;i<needed.length;i++){
@@ -168,6 +198,7 @@ class Sync{
         const photos=[...new Set([...store.revisions.values()].flatMap(assetsOf))].filter(id=>!store.hasAsset(id));
         for(let i=0;i<photos.length;i++){progress('下载照片',i+1,photos.length);const id=photos[i];if(!remoteAssets.has(id))throw Error('远程记录引用的图片还未上传，请稍后重试');store.importAsset(id,await dav.get('assets/'+id+'.bin',50*1024*1024));confirmedAssets.add(id);}
         store.reconcileConflicts();
+        return incoming.size>0||events.length>0||photos.length>0||previousRetentions!==store.retentionEvents.size;
       };
       await pull();
       // Freeze one outgoing snapshot so an edit made mid-transfer cannot publish
@@ -202,15 +233,17 @@ class Sync{
         try{verified=validateCheckpoint(JSON.parse(await dav.get(file,10000)));}catch(e){if(result.status!==412)throw e;await dav.put(file,data,true);verified=validateCheckpoint(JSON.parse(await dav.get(file,10000)));}
         if(data!==JSON.stringify(verified))throw Error('远程历史保存点写入校验失败');confirmedCheckpoints.add(c.id);
       }
-      // A second device may have uploaded since our first listing. Pull again,
-      // with a bound so continuous remote typing cannot keep this run alive forever.
-      for(let round=0;round<2;round++)await pull();
+      // Always get a fresh listing after uploads. A quiet pass already verified
+      // immutable filenames. Repeat only if we actually received more changes.
+      let changed=await pull();
+      if(changed)changed=await pull();
       progress('同步设备名称');
       for(const file of (await dav.list('devices')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))){
         const d=validateDevice(JSON.parse(await dav.get('devices/'+file,10000)));if(file!==d.deviceId+'.json')throw Error('远程设备编号不匹配');
         if(d.deviceId!==own.deviceId)store.importDevice(d);
       }
-      const finalRecords=(await dav.list('revisions')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)&&!store.retired.has(n.slice(0,-5))).map(n=>n.slice(0,-5));
+      if(changed)progress('核对云端版本目录');
+      const finalRecords=changed?(await dav.list('revisions')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)&&!store.retired.has(n.slice(0,-5))).map(n=>n.slice(0,-5)):remoteIds;
       const finalAssets=(await dav.list('assets')).filter(n=>/^[a-f0-9]{64}\.bin$/.test(n)).map(n=>n.slice(0,-4));
       const finalCheckpoints=(await dav.list('checkpoints')).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)).map(n=>n.slice(0,-5));
       const pendingDownloads=finalRecords.filter(id=>!store.revisions.has(id)).length+finalCheckpoints.filter(id=>!store.checkpoints.has(id)&&!remoteCheckpoints.has(id)).length;
