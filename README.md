@@ -1,6 +1,6 @@
 # 日页 · Windows 与 Android
 
-版本 0.1.9。用于每天的打算、日记、照片、灵感便签和具体课次/训练安排。
+版本 0.1.10。用于每天的打算、日记、照片、灵感便签和具体课次/训练安排。
 
 安卓安装与操作见 [ANDROID.md](ANDROID.md)，开发与构建见 [BUILDING.md](BUILDING.md)。Windows 0.1.0 已收到用户试用及 NAS 读写成功反馈；安卓使用同一套记录格式和现有同步目录。
 
@@ -16,8 +16,8 @@
 
 | 平台 | 版本与下载 | 状态 |
 |---|---|---|
-| Windows 10/11 x64 | [v0.1.9](https://github.com/xijue2001/riye/releases/tag/v0.1.9) | 已使用 Windows 0.1.8 的设备可继续同步 |
-| Android | [v0.1.9](https://github.com/xijue2001/riye/releases/tag/v0.1.9) | 安卓启动提速，沿用原更新签名，可覆盖安装 |
+| Windows 10/11 x64 | [v0.1.10](https://github.com/xijue2001/riye/releases/tag/v0.1.10) | 修复大目录同步超时 |
+| Android | [v0.1.10](https://github.com/xijue2001/riye/releases/tag/v0.1.10) | 修复大目录同步超时，沿用原签名，可覆盖安装 |
 
 历史包保留在[Windows 0.1.0](https://github.com/xijue2001/riye/releases/tag/windows-v0.1.0)与[Android 0.1.0](https://github.com/xijue2001/riye/releases/tag/android-v0.1.0)。
 
@@ -32,6 +32,10 @@
 5. 在“我的计划”创建指定日期、每周重复或课程/阶段安排。
 
 本版面向 Windows 10/11 的 x64 电脑。如果电脑是 ARM 或 32 位，请先告知。
+
+## 0.1.10 大目录同步
+
+修复了网络较慢时，读取云端版本目录超过 20 秒就中断的问题。同步时会显示“读取云端版本目录”。文件较多时请等本次同步结束，再检查是否还有待上传、待下载内容。沿用原同步目录和备份格式，无需重新配置或清理历史。
 
 ## 0.1.9 安卓启动
 
